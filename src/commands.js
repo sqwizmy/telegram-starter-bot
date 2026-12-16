@@ -12,6 +12,7 @@ const DB_PATH = path.join(process.cwd(), "users.json")
 const OWNER_ID = "6660926460"
 const REFERRAL_TARGET = 5
 const PROMO_CODE = "SPASIBOZA5LUDEY"
+const ACTIVE_DAYS = 7
 
 // ==============================
 // DATABASE
@@ -39,6 +40,48 @@ function saveUsers(users) {
 }
 
 // ==============================
+// HELPERS
+// ==============================
+
+function getInternalId(user) {
+  return user.registrationId ?? user.internalId ?? 0
+}
+
+function findUserByInternalId(users, internalId) {
+  return Object.entries(users).find(
+    ([telegramId, user]) =>
+      String(getInternalId(user)) === String(internalId)
+  )
+}
+
+function formatDate(date) {
+  if (!date) return "Неизвестно"
+
+  return new Date(date).toLocaleString("ru-RU")
+}
+
+function getActiveUsers(users) {
+  const limit = Date.now() - ACTIVE_DAYS * 24 * 60 * 60 * 1000
+
+  return Object.entries(users).filter(
+    ([, user]) =>
+      user.lastActivityAt &&
+      new Date(user.lastActivityAt).getTime() >= limit
+  )
+}
+
+function getRecentUsers(users, field) {
+  return Object.entries(users)
+    .filter(([, user]) => user[field])
+    .sort(
+      (a, b) =>
+        new Date(b[1][field]).getTime() -
+        new Date(a[1][field]).getTime()
+    )
+    .slice(0, 5)
+}
+
+// ==============================
 // ROLES
 // ==============================
 
@@ -59,6 +102,23 @@ function isCreator(userId) {
 function isStaff(userId) {
   const role = getRole(userId)
   return role === "owner" || role === "admin"
+}
+
+// ==============================
+// USER ACTIVITY
+// ==============================
+
+function updateUserActivity(ctx) {
+  if (!ctx.from) return
+
+  const telegramId = String(ctx.from.id)
+  const users = loadUsers()
+
+  if (!users[telegramId]) return
+
+  users[telegramId].lastActivityAt = new Date().toISOString()
+
+  saveUsers(users)
 }
 
 // ==============================
@@ -89,6 +149,8 @@ function registerUser(ctx, referralId = null) {
       user.role = "user"
     }
 
+    user.lastActivityAt = new Date().toISOString()
+
     saveUsers(users)
 
     return {
@@ -116,9 +178,12 @@ function registerUser(ctx, referralId = null) {
     referrer = referralId
   }
 
+  const now = new Date().toISOString()
+
   users[telegramId] = {
     registrationId: nextId,
-    registrationDate: new Date().toISOString(),
+    registrationDate: now,
+    lastActivityAt: now,
     firstName: ctx.from.first_name || "Пользователь",
     referredBy: referrer,
     rewardClaimed: false,
@@ -132,6 +197,47 @@ function registerUser(ctx, referralId = null) {
     isNew: true,
     referrer,
     users
+  }
+}
+
+// ==============================
+// OWNER REFERRAL NOTIFICATION
+// ==============================
+
+async function notifyOwnerAboutReferral(bot, ctx, referrerId, users) {
+  const newUserId = String(ctx.from.id)
+  const newUser = users[newUserId]
+  const referrer = users[referrerId]
+
+  if (!newUser || !referrer) return
+
+  const newUserInternalId = getInternalId(newUser)
+  const referrerInternalId = getInternalId(referrer)
+
+  const username = ctx.from.username
+    ? `@${ctx.from.username}`
+    : "Не указан"
+
+  const referrerName = referrer.firstName || "Пользователь"
+
+  try {
+    await bot.api.sendMessage(
+      Number(OWNER_ID),
+      `🆕 НОВАЯ РЕГИСТРАЦИЯ ПО РЕФЕРАЛЬНОЙ ССЫЛКЕ
+
+👤 Новый пользователь: ${newUser.firstName}
+🔗 Никнейм: ${username}
+🆔 Telegram ID: ${newUserId}
+🔢 ID в боте: #${newUserInternalId}
+
+👥 Пригласил: ${referrerName}
+🆔 Telegram ID пригласившего: ${referrerId}
+🔢 ID пригласившего в боте: #${referrerInternalId}
+
+📅 Дата: ${formatDate(newUser.registrationDate)}`
+    )
+  } catch (error) {
+    console.error("Не удалось уведомить создателя:", error)
   }
 }
 
@@ -191,6 +297,10 @@ function adminKeyboard() {
     .row()
     .text("🎯 Рефералы", "admin_referrals")
     .row()
+    .text("🕒 Последние заходы", "admin_recent")
+    .row()
+    .text("📊 Последняя активность", "admin_activity")
+    .row()
     .text("⚙️ Управление ролями", "admin_roles")
 }
 
@@ -206,6 +316,46 @@ function broadcastConfirmKeyboard() {
 }
 
 // ==============================
+// ADMIN PANEL TEXT
+// ==============================
+
+function getAdminPanelText(users) {
+  const total = Object.keys(users).length
+  const active = getActiveUsers(users).length
+
+  return `⚙️ АДМИН-ПАНЕЛЬ
+
+👥 Всего пользователей: ${total}
+🟢 Активных за ${ACTIVE_DAYS} дней: ${active}`
+}
+
+// ==============================
+// PROFILE VIEW
+// ==============================
+
+function getPlayerProfile(telegramId, user) {
+  const referrals = Object.values(loadUsers()).filter(
+    item => item.referredBy === telegramId
+  ).length
+
+  return `👤 ПРОФИЛЬ ИГРОКА
+
+📝 Имя: ${user.firstName || "Не указано"}
+
+🆔 Telegram ID: ${telegramId}
+🔢 ID в FocusOnMe: #${getInternalId(user)}
+
+📅 Дата регистрации: ${formatDate(user.registrationDate)}
+🕒 Последняя активность: ${formatDate(user.lastActivityAt)}
+
+👥 Приглашено: ${referrals}
+⚙️ Роль: ${user.role === "admin" ? "Администратор" : "Пользователь"}
+
+━━━━━━━━━━━━━━
+🚀 FocusOnMeapps`
+}
+
+// ==============================
 // COMMANDS
 // ==============================
 
@@ -213,6 +363,17 @@ export function registerCommands(bot) {
 
   const awaitingBroadcast = new Set()
   const pendingBroadcast = new Map()
+
+  // Обновление последней активности зарегистрированных пользователей
+  bot.use(async (ctx, next) => {
+    try {
+      updateUserActivity(ctx)
+    } catch (error) {
+      console.error("Ошибка обновления активности:", error)
+    }
+
+    await next()
+  })
 
   // ==============================
   // START
@@ -228,6 +389,13 @@ export function registerCommands(bot) {
     const result = registerUser(ctx, referralId)
 
     if (result.isNew && result.referrer) {
+      await notifyOwnerAboutReferral(
+        bot,
+        ctx,
+        result.referrer,
+        result.users
+      )
+
       await checkReferralReward(
         bot,
         result.users,
@@ -274,6 +442,37 @@ export function registerCommands(bot) {
 
 ━━━━━━━━━━━━━━
 🚀 FocusOnMeapps`
+    )
+  })
+
+  // ==============================
+  // ADMIN PLAYER PROFILE
+  // ==============================
+
+  bot.command("prof", (ctx) => {
+    if (!isStaff(ctx.from.id)) {
+      return ctx.reply("⛔ У тебя нет доступа к этой команде.")
+    }
+
+    const internalId = String(ctx.match || "")
+      .trim()
+      .replace(/^#/, "")
+
+    if (!internalId || !/^\d+$/.test(internalId)) {
+      return ctx.reply("Использование: /prof ID")
+    }
+
+    const users = loadUsers()
+    const found = findUserByInternalId(users, internalId)
+
+    if (!found) {
+      return ctx.reply("Пользователь с таким ID не найден.")
+    }
+
+    const [telegramId, user] = found
+
+    return ctx.reply(
+      getPlayerProfile(telegramId, user)
     )
   })
 
@@ -426,7 +625,7 @@ ${list.join("\n")}
   })
 
   // ==============================
-  // SET ADMIN
+  // SET ADMIN BY INTERNAL ID
   // ==============================
 
   bot.command("setadmin", async (ctx) => {
@@ -434,32 +633,37 @@ ${list.join("\n")}
       return ctx.reply("⛔ Эта команда доступна только создателю.")
     }
 
-    const targetId = ctx.message.text.split(" ")[1]
+    const targetId = String(ctx.match || "")
+      .trim()
+      .replace(/^#/, "")
 
     if (!targetId || !/^\d+$/.test(targetId)) {
-      return ctx.reply("Использование: /setadmin TELEGRAM_ID")
+      return ctx.reply("Использование: /setadmin ID_БОТА")
     }
 
     const users = loadUsers()
+    const found = findUserByInternalId(users, targetId)
 
-    if (!users[targetId]) {
+    if (!found) {
       return ctx.reply("Пользователь не найден в базе бота.")
     }
 
-    if (targetId === OWNER_ID) {
+    const [telegramId] = found
+
+    if (telegramId === OWNER_ID) {
       return ctx.reply("Создатель уже имеет максимальные права.")
     }
 
-    users[targetId].role = "admin"
+    users[telegramId].role = "admin"
     saveUsers(users)
 
     return ctx.reply(
-      `✅ Пользователь ${targetId} назначен администратором.`
+      `✅ Пользователь #${targetId} назначен администратором.`
     )
   })
 
   // ==============================
-  // REMOVE ADMIN
+  // REMOVE ADMIN BY INTERNAL ID
   // ==============================
 
   bot.command("removeadmin", async (ctx) => {
@@ -467,27 +671,32 @@ ${list.join("\n")}
       return ctx.reply("⛔ Эта команда доступна только создателю.")
     }
 
-    const targetId = ctx.message.text.split(" ")[1]
+    const targetId = String(ctx.match || "")
+      .trim()
+      .replace(/^#/, "")
 
     if (!targetId || !/^\d+$/.test(targetId)) {
-      return ctx.reply("Использование: /removeadmin TELEGRAM_ID")
+      return ctx.reply("Использование: /removeadmin ID_БОТА")
     }
 
     const users = loadUsers()
+    const found = findUserByInternalId(users, targetId)
 
-    if (!users[targetId]) {
+    if (!found) {
       return ctx.reply("Пользователь не найден в базе бота.")
     }
 
-    if (targetId === OWNER_ID) {
+    const [telegramId] = found
+
+    if (telegramId === OWNER_ID) {
       return ctx.reply("Нельзя снять права создателя.")
     }
 
-    users[targetId].role = "user"
+    users[telegramId].role = "user"
     saveUsers(users)
 
     return ctx.reply(
-      `✅ Права администратора сняты с ${targetId}.`
+      `✅ Права администратора сняты с пользователя #${targetId}.`
     )
   })
 
@@ -500,8 +709,10 @@ ${list.join("\n")}
       return ctx.reply("⛔ У тебя нет доступа к админ-панели.")
     }
 
+    const users = loadUsers()
+
     return ctx.reply(
-      "⚙️ АДМИН-ПАНЕЛЬ",
+      getAdminPanelText(users),
       { reply_markup: adminKeyboard() }
     )
   })
@@ -605,8 +816,10 @@ ${list.join("\n")}
     await ctx.answerCallbackQuery()
 
     if (data === "admin_back") {
+      const users = loadUsers()
+
       return ctx.editMessageText(
-        "⚙️ АДМИН-ПАНЕЛЬ",
+        getAdminPanelText(users),
         { reply_markup: adminKeyboard() }
       )
     }
@@ -658,6 +871,52 @@ ${list.join("\n")}
       )
     }
 
+    // Последние 5 регистраций
+    if (data === "admin_recent") {
+      const users = loadUsers()
+      const recent = getRecentUsers(users, "registrationDate")
+
+      let text = "🕒 ПОСЛЕДНИЕ 5 ЗАХОДОВ\n\n"
+
+      if (recent.length === 0) {
+        text += "Пользователей пока нет."
+      } else {
+        recent.forEach(([telegramId, user], index) => {
+          text += `${index + 1}. ${user.firstName || "Пользователь"} (#${getInternalId(user)})\n`
+          text += `📅 ${formatDate(user.registrationDate)}\n`
+          text += `🆔 ${telegramId}\n\n`
+        })
+      }
+
+      return ctx.editMessageText(
+        text,
+        { reply_markup: backKeyboard() }
+      )
+    }
+
+    // Последние 5 активных пользователей
+    if (data === "admin_activity") {
+      const users = loadUsers()
+      const recent = getRecentUsers(users, "lastActivityAt")
+
+      let text = `📊 ПОСЛЕДНЯЯ АКТИВНОСТЬ\n\n🟢 Активных за ${ACTIVE_DAYS} дней: ${getActiveUsers(users).length}\n\n`
+
+      if (recent.length === 0) {
+        text += "Активности пока нет."
+      } else {
+        recent.forEach(([telegramId, user], index) => {
+          text += `${index + 1}. ${user.firstName || "Пользователь"} (#${getInternalId(user)})\n`
+          text += `🕒 ${formatDate(user.lastActivityAt)}\n`
+          text += `🆔 ${telegramId}\n\n`
+        })
+      }
+
+      return ctx.editMessageText(
+        text,
+        { reply_markup: backKeyboard() }
+      )
+    }
+
     if (data === "admin_roles") {
       if (!isCreator(ctx.from.id)) {
         return ctx.editMessageText(
@@ -667,7 +926,7 @@ ${list.join("\n")}
       }
 
       return ctx.editMessageText(
-        "⚙️ УПРАВЛЕНИЕ РОЛЯМИ\n\nНазначение: /setadmin TELEGRAM_ID\nСнятие: /removeadmin TELEGRAM_ID",
+        "⚙️ УПРАВЛЕНИЕ РОЛЯМИ\n\nНазначение: /setadmin ID_БОТА\nСнятие: /removeadmin ID_БОТА",
         { reply_markup: backKeyboard() }
       )
     }
