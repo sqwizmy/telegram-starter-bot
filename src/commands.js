@@ -4,195 +4,212 @@ import fs from "node:fs"
 import path from "node:path"
 
 // ==============================
-// НАСТРОЙКИ
+// CONFIGURATION
 // ==============================
-
-const OWNER_ID = "6660926460"
-
-const REFERRAL_TARGET = 5
-const PROMO_CODE = "SPASIBOZA5LUDEY"
 
 const DB_PATH = path.join(process.cwd(), "users.json")
 
+const OWNER_ID = "6660926460"
+const REFERRAL_TARGET = 5
+const PROMO_CODE = "SPASIBOZA5LUDEY"
+
 // ==============================
-// РЕГИСТРАЦИЯ КОМАНД
+// DATABASE
 // ==============================
 
-export function registerCommands(bot) {
-
-  // ==============================
-  // БАЗА ДАННЫХ
-  // ==============================
-
-  function loadUsers() {
-    try {
-      if (!fs.existsSync(DB_PATH)) {
-        fs.writeFileSync(DB_PATH, "{}", "utf8")
-      }
-
-      return JSON.parse(fs.readFileSync(DB_PATH, "utf8"))
-    } catch (error) {
-      console.error("Ошибка чтения users.json:", error)
-      throw error
-    }
-  }
-
-  function saveUsers(users) {
-    fs.writeFileSync(
-      DB_PATH,
-      JSON.stringify(users, null, 2),
-      "utf8"
-    )
-  }
-
-  function getNextInternalId(users) {
-    return Object.values(users).reduce((max, user) => {
-      return Math.max(max, Number(user.internalId ?? -1))
-    }, -1) + 1
-  }
-
-  // ==============================
-  // РОЛИ
-  // ==============================
-
-  function getRole(userId) {
-    const id = String(userId)
-
-    if (id === OWNER_ID) return "owner"
-
-    const users = loadUsers()
-
-    return users[id]?.role === "admin" ? "admin" : "user"
-  }
-
-  function isStaff(userId) {
-    const role = getRole(userId)
-    return role === "owner" || role === "admin"
-  }
-
-  function isCreator(userId) {
-    return String(userId) === OWNER_ID
-  }
-
-  // ==============================
-  // РЕГИСТРАЦИЯ
-  // ==============================
-
-  function registerUser(ctx) {
-    const users = loadUsers()
-    const id = String(ctx.from.id)
-
-    if (users[id]) {
-      users[id].firstName = ctx.from.first_name || ""
-      users[id].lastName = ctx.from.last_name || ""
-      users[id].username = ctx.from.username || ""
-      users[id].languageCode = ctx.from.language_code || "unknown"
-
-      saveUsers(users)
-      return false
+function loadUsers() {
+  try {
+    if (!fs.existsSync(DB_PATH)) {
+      fs.writeFileSync(DB_PATH, "{}", "utf8")
     }
 
-    const startPayload = ctx.match?.toString() || ""
-    let referrerId = null
+    return JSON.parse(fs.readFileSync(DB_PATH, "utf8"))
+  } catch (error) {
+    console.error("Ошибка чтения users.json:", error)
+    throw error
+  }
+}
 
-    if (startPayload.startsWith("ref_")) {
-      const possibleReferrer = startPayload.slice(4)
+function saveUsers(users) {
+  fs.writeFileSync(
+    DB_PATH,
+    JSON.stringify(users, null, 2),
+    "utf8"
+  )
+}
 
-      if (
-        users[possibleReferrer] &&
-        possibleReferrer !== id
-      ) {
-        referrerId = possibleReferrer
-      }
+// ==============================
+// ROLES
+// ==============================
+
+function getRole(userId) {
+  const id = String(userId)
+
+  if (id === OWNER_ID) return "owner"
+
+  const users = loadUsers()
+
+  return users[id]?.role === "admin" ? "admin" : "user"
+}
+
+function isCreator(userId) {
+  return String(userId) === OWNER_ID
+}
+
+function isStaff(userId) {
+  const role = getRole(userId)
+  return role === "owner" || role === "admin"
+}
+
+// ==============================
+// USER REGISTRATION
+// ==============================
+
+function registerUser(ctx, referralId = null) {
+  const users = loadUsers()
+  const telegramId = String(ctx.from.id)
+
+  if (users[telegramId]) {
+    const user = users[telegramId]
+
+    // Поддержка пользователей из старой базы
+    if (user.registrationId === undefined) {
+      user.registrationId = user.internalId ?? 0
     }
 
-    users[id] = {
-      internalId: getNextInternalId(users),
-      telegramId: id,
-      firstName: ctx.from.first_name || "",
-      lastName: ctx.from.last_name || "",
-      username: ctx.from.username || "",
-      languageCode: ctx.from.language_code || "unknown",
-      registrationDate: new Date().toISOString(),
-      role: "user",
-      referrals: [],
-      referredBy: referrerId,
-      promoReceived: false
+    if (!user.registrationDate) {
+      user.registrationDate = new Date().toISOString()
     }
 
-    if (referrerId) {
-      users[referrerId].referrals ||= []
-      users[referrerId].referrals.push(id)
+    if (!user.firstName) {
+      user.firstName = ctx.from.first_name || "Пользователь"
+    }
+
+    if (!user.role) {
+      user.role = "user"
     }
 
     saveUsers(users)
 
-    return true
-  }
-
-  // ==============================
-  // РЕФЕРАЛЬНАЯ НАГРАДА
-  // ==============================
-
-  async function checkReferralReward(userId) {
-    const users = loadUsers()
-    const user = users[String(userId)]
-
-    if (!user || user.promoReceived) return
-
-    const referrals = user.referrals?.length || 0
-
-    if (referrals >= REFERRAL_TARGET) {
-      user.promoReceived = true
-      saveUsers(users)
-
-      try {
-        await bot.api.sendMessage(
-          Number(userId),
-          `🎉 Поздравляем!\n\nТы пригласил 5 человек!\n\nТвой промокод для игры «Из Грязи в Князи»:\n\n${PROMO_CODE}`
-        )
-      } catch (error) {
-        console.error("Не удалось отправить промокод:", error)
-      }
+    return {
+      user,
+      isNew: false,
+      referrer: null,
+      users
     }
   }
 
-  // ==============================
-  // КЛАВИАТУРЫ
-  // ==============================
+  const nextId = Object.values(users).reduce(
+    (max, user) =>
+      Math.max(max, user.registrationId ?? user.internalId ?? -1),
+    -1
+  ) + 1
 
-  function mainKeyboard() {
-    return new InlineKeyboard()
-      .url("🚀 Открыть", "https://t.me/")
+  let referrer = null
+
+  if (
+    referralId &&
+    referralId !== telegramId &&
+    users[referralId] &&
+    !ctx.from.is_bot
+  ) {
+    referrer = referralId
   }
 
-  function adminKeyboard() {
-    return new InlineKeyboard()
-      .text("👥 Пользователи", "admin_users")
-      .row()
-      .text("📢 Рассылка", "admin_broadcast")
-      .row()
-      .text("🏆 Топ игроков", "admin_top")
-      .row()
-      .text("🎯 Рефералы", "admin_referrals")
-      .row()
-      .text("⚙️ Управление ролями", "admin_roles")
+  users[telegramId] = {
+    registrationId: nextId,
+    registrationDate: new Date().toISOString(),
+    firstName: ctx.from.first_name || "Пользователь",
+    referredBy: referrer,
+    rewardClaimed: false,
+    role: "user"
   }
 
-  function backKeyboard() {
-    return new InlineKeyboard()
-      .text("⬅️ Назад", "admin_back")
-  }
+  saveUsers(users)
 
-  function broadcastConfirmKeyboard() {
-    return new InlineKeyboard()
-      .text("✅ Отправить", "broadcast_confirm")
-      .text("❌ Отмена", "broadcast_cancel")
+  return {
+    user: users[telegramId],
+    isNew: true,
+    referrer,
+    users
   }
+}
 
-  // ==============================
-  // ВРЕМЕННЫЕ ДАННЫЕ
-  // ==============================
+// ==============================
+// REFERRAL REWARD
+// ==============================
+
+async function checkReferralReward(bot, users, referrerId) {
+  if (!referrerId || !users[referrerId]) return
+
+  const referrer = users[referrerId]
+
+  if (referrer.rewardClaimed || referrer.promoReceived) return
+
+  const invited = Object.values(users).filter(
+    user => user.referredBy === referrerId
+  ).length
+
+  if (invited >= REFERRAL_TARGET) {
+    try {
+      await bot.api.sendMessage(
+        Number(referrerId),
+        `🎉 ПОЗДРАВЛЯЕМ!
+
+Ты пригласил 5 человек в FocusOnMeapps!
+
+🏆 ТВОЯ НАГРАДА:
+
+🎁 Твой промокод:
+${PROMO_CODE}
+
+💎 Используй его в игре «Из Грязи в Князи»!
+
+Спасибо, что развиваешь FocusOnMeapps вместе с нами! 🚀`
+      )
+
+      referrer.rewardClaimed = true
+      saveUsers(users)
+
+    } catch (error) {
+      console.error("Не удалось отправить промокод:", error)
+    }
+  }
+}
+
+// ==============================
+// ADMIN KEYBOARDS
+// ==============================
+
+function adminKeyboard() {
+  return new InlineKeyboard()
+    .text("👥 Пользователи", "admin_users")
+    .row()
+    .text("📢 Рассылка", "admin_broadcast")
+    .row()
+    .text("🏆 Топ игроков", "admin_top")
+    .row()
+    .text("🎯 Рефералы", "admin_referrals")
+    .row()
+    .text("⚙️ Управление ролями", "admin_roles")
+}
+
+function backKeyboard() {
+  return new InlineKeyboard()
+    .text("⬅️ Назад", "admin_back")
+}
+
+function broadcastConfirmKeyboard() {
+  return new InlineKeyboard()
+    .text("✅ Отправить", "broadcast_confirm")
+    .text("❌ Отмена", "broadcast_cancel")
+}
+
+// ==============================
+// COMMANDS
+// ==============================
+
+export function registerCommands(bot) {
 
   const awaitingBroadcast = new Set()
   const pendingBroadcast = new Map()
@@ -202,162 +219,214 @@ export function registerCommands(bot) {
   // ==============================
 
   bot.command("start", async (ctx) => {
-    const isNew = registerUser(ctx)
+    const payload = String(ctx.match || "").trim()
 
-    if (isNew) {
-      await ctx.reply(
-        "Привет! 👋\n\nДобро пожаловать в FocusOnMeapps!\n\nНажимай на кнопку «Открыть», которая находится в боте, и начинай становиться лучше уже сегодня! 🚀",
-        { reply_markup: mainKeyboard() }
+    const referralId = payload.startsWith("ref_")
+      ? payload.slice(4)
+      : null
+
+    const result = registerUser(ctx, referralId)
+
+    if (result.isNew && result.referrer) {
+      await checkReferralReward(
+        bot,
+        result.users,
+        result.referrer
       )
-    } else {
-      await ctx.reply(
-        "С возвращением! 👋\n\nРад видеть тебя снова в FocusOnMeapps!",
-        { reply_markup: mainKeyboard() }
-      )
     }
 
-    if (isNew) {
-      const users = loadUsers()
+    return ctx.reply(
+      `Привет! 👋
 
-      for (const referrerId of Object.keys(users)) {
-        if (users[referrerId].referrals?.includes(String(ctx.from.id))) {
-          await checkReferralReward(referrerId)
-          break
-        }
-      }
-    }
-  })
+Добро пожаловать в FocusOnMeapps!
 
-  // ==============================
-  // ПРОФИЛЬ
-  // ==============================
-
-  bot.command("profile", async (ctx) => {
-    const users = loadUsers()
-    const user = users[String(ctx.from.id)]
-
-    if (!user) {
-      return ctx.reply("Сначала зарегистрируйся командой /start")
-    }
-
-    const name = [user.firstName, user.lastName]
-      .filter(Boolean)
-      .join(" ") || "Не указано"
-
-    const username = user.username
-      ? `@${user.username}`
-      : "Не указан"
-
-    const role = getRole(ctx.from.id)
-
-    const roleText = {
-      owner: "👑 Создатель",
-      admin: "🛡 Администратор",
-      user: "👤 Пользователь"
-    }[role]
-
-    await ctx.reply(
-      `👤 ТВОЙ ПРОФИЛЬ\n\n` +
-      `Имя: ${name}\n` +
-      `Username: ${username}\n` +
-      `Telegram ID: ${user.telegramId}\n` +
-      `Внутренний ID: #${user.internalId}\n` +
-      `Дата регистрации: ${new Date(user.registrationDate).toLocaleDateString("ru-RU")}\n` +
-      `Язык: ${user.languageCode}\n` +
-      `Статус: ${roleText}`
+Нажимай на кнопку «Открыть», которая находится в боте, и начинай становиться лучше уже сегодня! 🚀`
     )
   })
 
   // ==============================
-  // РЕФЕРАЛЬНАЯ ССЫЛКА
+  // PROFILE
+  // ==============================
+
+  bot.command("profile", (ctx) => {
+    const result = registerUser(ctx)
+    const user = result.user
+    const from = ctx.from
+
+    const date = new Date(
+      user.registrationDate
+    ).toLocaleDateString("ru-RU")
+
+    return ctx.reply(
+      `👤 ТВОЙ ПРОФИЛЬ
+
+📝 Имя: ${from.first_name || "Не указано"}
+📝 Фамилия: ${from.last_name || "Не указана"}
+🔗 Никнейм: ${from.username ? "@" + from.username : "Не указан"}
+
+🆔 Telegram ID: ${from.id}
+🔢 ID в FocusOnMe: #${user.registrationId}
+
+📅 Дата регистрации: ${date}
+🌐 Язык: ${from.language_code || "Не указан"}
+
+⚙️ Статус: Активен 🟢
+
+━━━━━━━━━━━━━━
+🚀 FocusOnMeapps`
+    )
+  })
+
+  // ==============================
+  // REFERRAL LINK
   // ==============================
 
   bot.command("ref", async (ctx) => {
-    const users = loadUsers()
-    const user = users[String(ctx.from.id)]
-
-    if (!user) {
-      return ctx.reply("Сначала зарегистрируйся командой /start")
-    }
+    registerUser(ctx)
+    const userId = String(ctx.from.id)
 
     const me = await bot.api.getMe()
 
-    const link = `https://t.me/${me.username}?start=ref_${ctx.from.id}`
+    const link =
+      `https://t.me/${me.username}?start=ref_${userId}`
 
-    await ctx.reply(
-      `🎯 ТВОЯ РЕФЕРАЛЬНАЯ ССЫЛКА\n\n${link}\n\nПригласи 5 человек и получи промокод!`
+    const users = loadUsers()
+
+    const invited = Object.values(users).filter(
+      user => user.referredBy === userId
+    ).length
+
+    return ctx.reply(
+      `🎁 РЕФЕРАЛЬНАЯ ПРОГРАММА
+
+Приглашай друзей в FocusOnMeapps!
+
+👥 Твоя цель — 5 приглашённых пользователей.
+
+🏆 НАГРАДА:
+Пригласи 5 человек по своей реферальной ссылке и получи промокод на денежный бонус в игре «Из Грязи в Князи»!
+
+📊 Приглашено: ${invited}/5
+
+🔗 ТВОЯ ССЫЛКА:
+${link}
+
+🚀 Приглашай друзей и забирай награду!`
     )
   })
 
   // ==============================
-  // СТАТИСТИКА РЕФЕРАЛОВ
+  // REFERRAL STATISTICS
   // ==============================
 
   bot.command("refstats", async (ctx) => {
+    registerUser(ctx)
+
+    const userId = String(ctx.from.id)
     const users = loadUsers()
-    const user = users[String(ctx.from.id)]
 
-    if (!user) {
-      return ctx.reply("Сначала зарегистрируйся командой /start")
-    }
+    await checkReferralReward(bot, users, userId)
 
-    const count = user.referrals?.length || 0
-    const remaining = Math.max(0, REFERRAL_TARGET - count)
+    const updatedUsers = loadUsers()
+    const currentUser = updatedUsers[userId]
 
-    await ctx.reply(
-      `🎯 ТВОЯ РЕФЕРАЛЬНАЯ СТАТИСТИКА\n\n` +
-      `Приглашено: ${count}\n` +
-      `До награды осталось: ${remaining}\n\n` +
-      (user.promoReceived
-        ? `🎁 Промокод уже получен: ${PROMO_CODE}`
-        : "Продолжай приглашать друзей!")
+    const invited = Object.values(updatedUsers).filter(
+      user => user.referredBy === userId
+    ).length
+
+    const remaining = Math.max(
+      0,
+      REFERRAL_TARGET - invited
+    )
+
+    const rewardClaimed =
+      currentUser.rewardClaimed || currentUser.promoReceived
+
+    return ctx.reply(
+      `📊 ТВОЯ РЕФЕРАЛЬНАЯ СТАТИСТИКА
+
+👥 Приглашено: ${invited}/5
+🎯 Осталось пригласить: ${remaining}
+
+${rewardClaimed
+  ? "🏆 Промокод уже выдан!"
+  : invited >= 5
+    ? "🎁 Награда готова к выдаче!"
+    : "🔥 Продолжай приглашать друзей!"}
+
+━━━━━━━━━━━━━━
+🚀 FocusOnMeapps`
     )
   })
 
   // ==============================
-  // ТОП
+  // TOP 10
   // ==============================
 
-  bot.command("top", async (ctx) => {
+  bot.command("top", (ctx) => {
     const users = loadUsers()
 
-    const top = Object.values(users)
-      .sort((a, b) =>
-        (b.referrals?.length || 0) -
-        (a.referrals?.length || 0)
-      )
+    const leaderboard = Object.entries(users).map(
+      ([telegramId, user]) => ({
+        name: user.firstName || "Пользователь",
+        id: user.registrationId ?? user.internalId ?? 0,
+        referrals: Object.values(users).filter(
+          u => u.referredBy === telegramId
+        ).length
+      })
+    )
+
+    leaderboard.sort(
+      (a, b) =>
+        b.referrals - a.referrals ||
+        a.id - b.id
+    )
+
+    const top = leaderboard
+      .filter(user => user.referrals > 0)
       .slice(0, 10)
 
-    if (!top.length) {
-      return ctx.reply("Пока пользователей нет.")
+    if (top.length === 0) {
+      return ctx.reply(
+        "🏆 ТОП ПРИГЛАШЕНИЙ\n\nПока никто не пригласил друзей. Стань первым!"
+      )
     }
 
-    let text = "🏆 ТОП-10 ПО РЕФЕРАЛАМ\n\n"
+    const list = top.map(
+      (user, index) =>
+        `${index + 1}. ${user.name} (#${user.id}) — ${user.referrals} приглашений`
+    )
 
-    top.forEach((user, index) => {
-      const name = user.firstName || "Пользователь"
-      const count = user.referrals?.length || 0
+    return ctx.reply(
+      `🏆 ТОП-10 ПОЛЬЗОВАТЕЛЕЙ
 
-      text += `${index + 1}. ${name} — ${count} приглашений\n`
-    })
+${list.join("\n")}
 
-    await ctx.reply(text)
-  })
-
-  // ==============================
-  // ОБЩАЯ СТАТИСТИКА
-  // ==============================
-
-  bot.command("stats", async (ctx) => {
-    const users = loadUsers()
-
-    await ctx.reply(
-      `📊 СТАТИСТИКА БОТА\n\nВсего пользователей: ${Object.keys(users).length}`
+━━━━━━━━━━━━━━
+🚀 FocusOnMeapps`
     )
   })
 
   // ==============================
-  // НАЗНАЧЕНИЕ АДМИНИСТРАТОРА
+  // TOTAL USERS
+  // ==============================
+
+  bot.command("stats", (ctx) => {
+    const users = loadUsers()
+    const total = Object.keys(users).length
+
+    return ctx.reply(
+      `📊 СТАТИСТИКА FOCUSONME
+
+👥 Всего зарегистрировано пользователей: ${total}
+
+━━━━━━━━━━━━━━
+🚀 FocusOnMeapps`
+    )
+  })
+
+  // ==============================
+  // SET ADMIN
   // ==============================
 
   bot.command("setadmin", async (ctx) => {
@@ -384,11 +453,13 @@ export function registerCommands(bot) {
     users[targetId].role = "admin"
     saveUsers(users)
 
-    await ctx.reply(`✅ Пользователь ${targetId} назначен администратором.`)
+    return ctx.reply(
+      `✅ Пользователь ${targetId} назначен администратором.`
+    )
   })
 
   // ==============================
-  // СНЯТИЕ АДМИНИСТРАТОРА
+  // REMOVE ADMIN
   // ==============================
 
   bot.command("removeadmin", async (ctx) => {
@@ -415,11 +486,13 @@ export function registerCommands(bot) {
     users[targetId].role = "user"
     saveUsers(users)
 
-    await ctx.reply(`✅ Права администратора сняты с ${targetId}.`)
+    return ctx.reply(
+      `✅ Права администратора сняты с ${targetId}.`
+    )
   })
 
   // ==============================
-  // АДМИН-ПАНЕЛЬ
+  // ADMIN PANEL
   // ==============================
 
   bot.command("admin", async (ctx) => {
@@ -427,14 +500,14 @@ export function registerCommands(bot) {
       return ctx.reply("⛔ У тебя нет доступа к админ-панели.")
     }
 
-    await ctx.reply(
+    return ctx.reply(
       "⚙️ АДМИН-ПАНЕЛЬ",
       { reply_markup: adminKeyboard() }
     )
   })
 
   // ==============================
-  // ПОДТВЕРЖДЕНИЕ РАССЫЛКИ
+  // BROADCAST CONFIRM
   // ==============================
 
   bot.callbackQuery("broadcast_confirm", async (ctx) => {
@@ -462,6 +535,7 @@ export function registerCommands(bot) {
     await ctx.editMessageText("📢 Рассылка началась...")
 
     const users = loadUsers()
+
     const recipients = Object.keys(users)
       .filter(userId => userId !== OWNER_ID)
 
@@ -478,22 +552,26 @@ export function registerCommands(bot) {
         success++
       } catch (error) {
         failed++
-        console.error(`Ошибка отправки пользователю ${userId}:`, error)
+        console.error(
+          `Ошибка отправки пользователю ${userId}:`,
+          error
+        )
       }
 
       await new Promise(resolve => setTimeout(resolve, 50))
     }
 
     await ctx.reply(
-      `✅ РАССЫЛКА ЗАВЕРШЕНА\n\n` +
-      `Получателей: ${recipients.length}\n` +
-      `Успешно: ${success}\n` +
-      `Ошибок: ${failed}`
+      `✅ РАССЫЛКА ЗАВЕРШЕНА
+
+Получателей: ${recipients.length}
+Успешно: ${success}
+Ошибок: ${failed}`
     )
   })
 
   // ==============================
-  // ОТМЕНА РАССЫЛКИ
+  // BROADCAST CANCEL
   // ==============================
 
   bot.callbackQuery("broadcast_cancel", async (ctx) => {
@@ -508,16 +586,13 @@ export function registerCommands(bot) {
   })
 
   // ==============================
-  // ОБЩИЙ CALLBACK HANDLER
+  // ADMIN CALLBACKS
   // ==============================
 
   bot.on("callback_query:data", async (ctx) => {
     const data = ctx.callbackQuery.data
 
-    if (
-      !data.startsWith("admin_") &&
-      !data.startsWith("broadcast_")
-    ) {
+    if (!data.startsWith("admin_")) {
       return
     }
 
@@ -548,17 +623,20 @@ export function registerCommands(bot) {
     if (data === "admin_top") {
       const users = loadUsers()
 
-      const top = Object.values(users)
-        .sort((a, b) =>
-          (b.referrals?.length || 0) -
-          (a.referrals?.length || 0)
-        )
+      const top = Object.entries(users)
+        .map(([telegramId, user]) => ({
+          name: user.firstName || "Пользователь",
+          referrals: Object.values(users).filter(
+            u => u.referredBy === telegramId
+          ).length
+        }))
+        .sort((a, b) => b.referrals - a.referrals)
         .slice(0, 10)
 
       let text = "🏆 ТОП ИГРОКОВ\n\n"
 
       top.forEach((user, index) => {
-        text += `${index + 1}. ${user.firstName || "Пользователь"} — ${user.referrals?.length || 0}\n`
+        text += `${index + 1}. ${user.name} — ${user.referrals}\n`
       })
 
       return ctx.editMessageText(
@@ -570,10 +648,9 @@ export function registerCommands(bot) {
     if (data === "admin_referrals") {
       const users = loadUsers()
 
-      const total = Object.values(users).reduce(
-        (sum, user) => sum + (user.referrals?.length || 0),
-        0
-      )
+      const total = Object.values(users).filter(
+        user => user.referredBy
+      ).length
 
       return ctx.editMessageText(
         `🎯 ВСЕГО ПРИГЛАШЕНИЙ: ${total}`,
@@ -605,7 +682,7 @@ export function registerCommands(bot) {
   })
 
   // ==============================
-  // ПОЛУЧЕНИЕ ТЕКСТА РАССЫЛКИ
+  // BROADCAST TEXT
   // ==============================
 
   bot.on("message:text", async (ctx) => {
@@ -628,11 +705,14 @@ export function registerCommands(bot) {
     awaitingBroadcast.delete(senderId)
     pendingBroadcast.set(senderId, message)
 
-    await ctx.reply(
-      `👀 ПРЕДПРОСМОТР РАССЫЛКИ\n\n${message}\n\nОтправить всем пользователям?`,
+    return ctx.reply(
+      `👀 ПРЕДПРОСМОТР РАССЫЛКИ
+
+${message}
+
+Отправить всем пользователям?`,
       { reply_markup: broadcastConfirmKeyboard() }
     )
   })
 
-  console.log("[commands] FocusOnMeapps команды зарегистрированы.")
 }
