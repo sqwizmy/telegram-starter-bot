@@ -8,6 +8,7 @@ import path from "node:path"
 // ==============================
 
 const OWNER_ID = "6660926460"
+
 const REFERRAL_TARGET = 5
 const PROMO_CODE = "SPASIBOZA5LUDEY"
 
@@ -74,7 +75,7 @@ export function registerCommands(bot) {
   }
 
   // ==============================
-  // РЕГИСТРАЦИЯ ПОЛЬЗОВАТЕЛЯ
+  // РЕГИСТРАЦИЯ
   // ==============================
 
   function registerUser(ctx) {
@@ -97,7 +98,10 @@ export function registerCommands(bot) {
     if (startPayload.startsWith("ref_")) {
       const possibleReferrer = startPayload.slice(4)
 
-      if (users[possibleReferrer] && possibleReferrer !== id) {
+      if (
+        users[possibleReferrer] &&
+        possibleReferrer !== id
+      ) {
         referrerId = possibleReferrer
       }
     }
@@ -122,6 +126,7 @@ export function registerCommands(bot) {
     }
 
     saveUsers(users)
+
     return true
   }
 
@@ -276,6 +281,7 @@ export function registerCommands(bot) {
     }
 
     const me = await bot.api.getMe()
+
     const link = `https://t.me/${me.username}?start=ref_${ctx.from.id}`
 
     await ctx.reply(
@@ -456,7 +462,6 @@ export function registerCommands(bot) {
     await ctx.editMessageText("📢 Рассылка началась...")
 
     const users = loadUsers()
-
     const recipients = Object.keys(users)
       .filter(userId => userId !== OWNER_ID)
 
@@ -629,5 +634,5 @@ export function registerCommands(bot) {
     )
   })
 
-  console.log("[commands] Команды и обработчики зарегистрированы.")
+  console.log("[commands] FocusOnMeapps команды зарегистрированы.")
 }
